@@ -1,0 +1,6 @@
+{
+  "name": "ScholarStack",
+  "description": "Self-hosted OSS academic writing, AI detection (Binoculars/Fast-DetectGPT), Zotero citation bridge, and deployment bundle companion.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,160 @@
+# Unified OSS Academic Stack — docker-compose.yml
+# Usage:
+#   GPU host (8GB / 24GB VRAM): docker compose --profile gpu up -d --build
+#   CPU-only host:              docker compose --profile cpu up -d --build
+
+x-ollama-common: &ollama-common
+  image: ollama/ollama:latest
+  restart: unless-stopped
+  environment:
+    - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-10m}
+    - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-1}
+    - OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS:-1}
+    - OLLAMA_FLASH_ATTENTION=${OLLAMA_FLASH_ATTENTION:-1}
+  volumes:
+    - ollama_data:/root/.ollama
+  ports:
+    - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
+  healthcheck:
+    test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
+    interval: 20s
+    timeout: 10s
+    retries: 5
+    start_period: 20s
+  networks:
+    academic_net:
+      aliases:
+        - ollama
+
+x-detector-common: &detector-common
+  build:
+    context: ./detector
+    dockerfile: Dockerfile
+    args:
+      TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu121}
+  restart: unless-stopped
+  env_file:
+    - .env
+  environment:
+    - DETECTOR_MODE=${DETECTOR_MODE:-fast_detect}
+    - MODEL_QUANT=${MODEL_QUANT:-4bit}
+    - HF_TOKEN=${HF_TOKEN:-}
+    - HF_HOME=/cache/huggingface
+    - BINOCULARS_OBSERVER=${BINOCULARS_OBSERVER:-tiiuae/falcon-7b}
+    - BINOCULARS_PERFORMER=${BINOCULARS_PERFORMER:-tiiuae/falcon-7b-instruct}
+    - BINOCULARS_THRESHOLD=${BINOCULARS_THRESHOLD:-0.8536432310785527}
+    - FAST_DETECT_MODEL=${FAST_DETECT_MODEL:-EleutherAI/gpt-neo-2.7B}
+    - FAST_DETECT_THRESHOLD=${FAST_DETECT_THRESHOLD:-0.0}
+    - DETECTOR_API_KEY=${DETECTOR_API_KEY:-}
+    - OFFLOAD_URL=${OFFLOAD_URL:-}
+    - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
+    - REVIEW_MODEL=${OLLAMA_DEFAULT_MODEL:-qwen2.5:7b-instruct-q4_K_M}
+    - UNLOAD_IDLE_SECONDS=${UNLOAD_IDLE_SECONDS:-600}
+  volumes:
+    - hf_cache:/cache/huggingface
+  ports:
+    - "127.0.0.1:${DETECTOR_PORT:-8000}:8000"
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/health >/dev/null || exit 1"]
+    interval: 20s
+    timeout: 10s
+    retries: 5
+    start_period: 15s
+  networks:
+    academic_net:
+      aliases:
+        - ai-detector-api
+
+services:
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: open-webui
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
+      - OPENAI_API_BASE_URL=${OPENAI_API_BASE_URL:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - WEBUI_AUTH=true
+      - ENABLE_SIGNUP=${ENABLE_SIGNUP:-false}
+      - DEFAULT_MODELS=${OLLAMA_DEFAULT_MODEL:-qwen2.5:7b-instruct-q4_K_M}
+      - DETECTOR_URL=http://ai-detector-api:8000
+      - DETECTOR_MODE=${DETECTOR_MODE:-fast_detect}
+      - DETECTOR_API_KEY=${DETECTOR_API_KEY:-}
+      - ZOTERO_LIB_ID=${ZOTERO_LIB_ID:-}
+      - ZOTERO_API_KEY=${ZOTERO_API_KEY:-}
+      - ZOTERO_LIB_TYPE=${ZOTERO_LIB_TYPE:-user}
+      - SCARF_NO_ANALYTICS=true
+      - DO_NOT_TRACK=true
+      - ANONYMIZED_TELEMETRY=false
+      - ENABLE_RAG_LOCAL_WEB_FETCH=false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - open_webui_data:/app/backend/data
+      - ./tools:/app/backend/data/custom_tools:ro
+    ports:
+      - "127.0.0.1:${OPENWEBUI_PORT:-3000}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - academic_net
+
+  ollama:
+    <<: *ollama-common
+    container_name: ollama
+    profiles: ["gpu"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: ${GPU_COUNT:-all}
+              capabilities: [gpu]
+
+  ollama-cpu:
+    <<: *ollama-common
+    container_name: ollama-cpu
+    profiles: ["cpu"]
+
+  ai-detector-api:
+    <<: *detector-common
+    container_name: ai-detector-api
+    profiles: ["gpu"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: ${GPU_COUNT:-all}
+              capabilities: [gpu]
+
+  ai-detector-api-cpu:
+    <<: *detector-common
+    container_name: ai-detector-api-cpu
+    profiles: ["cpu"]
+    environment:
+      - DETECTOR_MODE=fast_detect
+      - MODEL_QUANT=none
+      - FORCE_CPU=1
+      - HF_TOKEN=${HF_TOKEN:-}
+      - HF_HOME=/cache/huggingface
+      - FAST_DETECT_MODEL=${FAST_DETECT_MODEL:-EleutherAI/gpt-neo-2.7B}
+      - FAST_DETECT_THRESHOLD=${FAST_DETECT_THRESHOLD:-0.0}
+      - DETECTOR_API_KEY=${DETECTOR_API_KEY:-}
+      - OFFLOAD_URL=${OFFLOAD_URL:-}
+      - UNLOAD_IDLE_SECONDS=${UNLOAD_IDLE_SECONDS:-600}
+
+volumes:
+  open_webui_data:
+  ollama_data:
+  hf_cache:
+
+networks:
+  academic_net:
+    driver: bridge
